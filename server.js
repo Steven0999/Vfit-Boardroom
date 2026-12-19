@@ -13,7 +13,18 @@ app.use(cors());
 app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.resolve('./public')));
 
-const ai = new GoogleGenAI({});
+function client(req) {
+  const apiKey = req.get('X-Gemini-Key') || process.env.GEMINI_API_KEY;
+  if (!apiKey) throw new Error('Gemini API key required');
+  return new GoogleGenAI({ apiKey });
+}
+
+app.post('/api/connect', async (req, res) => {
+  try {
+    await client(req).models.generateContent({ model: MODEL, contents: 'Reply OK', config: { maxOutputTokens: 32 } });
+    res.json({ connected: true });
+  } catch { res.status(401).json({ error: 'Could not connect to Gemini. Check your key and quota.' }); }
+});
 const WORKSPACE_DIR = path.resolve('./workspace');
 
 ['website', 'business', 'marketing/carousels', 'marketing/reels', 'marketing/posts'].forEach((dir) => {
@@ -154,7 +165,7 @@ const toolDeclarations = [
   }
 ];
 
-async function pickSeatsForAllHands(message) {
+async function pickSeatsForAllHands(message, ai) {
   const validSeats = Object.keys(SEAT_PROMPTS);
   try {
     const res = await ai.models.generateContent({
@@ -173,7 +184,7 @@ async function pickSeatsForAllHands(message) {
   }
 }
 
-async function runSeatTurn({ seat, message, history, memory, voiceMode, allowTools }) {
+async function runSeatTurn({ seat, message, history, memory, voiceMode, allowTools, ai }) {
   const contents = [
     ...history.slice(-10),
     {
@@ -242,7 +253,9 @@ app.post('/api/boardroom', async (req, res) => {
       return res.status(400).json({ error: 'Message is required' });
     }
 
-    const seats = channel === 'all' ? await pickSeatsForAllHands(message) : [channel];
+    const ai = client(req);
+    if (channel !== 'all' && !Object.hasOwn(SEAT_PROMPTS, channel)) return res.status(400).json({error:'Invalid seat'});
+    const seats = channel === 'all' ? await pickSeatsForAllHands(message, ai) : [channel];
     const replies = [];
 
     for (let i = 0; i < seats.length; i++) {
@@ -257,7 +270,8 @@ app.post('/api/boardroom', async (req, res) => {
         history,
         memory,
         voiceMode,
-        allowTools: allowTools && i === 0
+        allowTools: allowTools && i === 0,
+        ai
       });
       replies.push(reply);
     }
